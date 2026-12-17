@@ -1,0 +1,7 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+
+Voxora is licensed under the GNU General Public License, version 3 or (at your option)
+any later version. The complete GPL version 3 text is provided in COPYING. This project
+also bundles the tinyasr engine and its model files, which the upstream project states
+are licensed under GPL-3.0-or-later. See README.md and assets/third_party/NOTICE.txt
+for upstream notices and third-party attributions.

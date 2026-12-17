@@ -1,0 +1,16 @@
+.gradle/
+**/build/
+**/target/
+local.properties
+.idea/
+*.iml
+.DS_Store
+assets/models/*.gz
+assets/third_party/*.txt
+assets/native/**
+androidApp/src/main/jniLibs/**
+dist/
+
+composeApp/src/desktopMain/resources/models/
+composeApp/src/desktopMain/resources/native/
+composeApp/src/desktopMain/resources/third_party/

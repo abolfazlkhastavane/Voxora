@@ -1,0 +1,20 @@
+[package]
+name = "voxora_core"
+version = "0.2.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Native tinyasr bridge used by Voxora"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21.1"
+flate2 = "1.0"
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "fe093cb214523821999dc66caca0a5ba0d87c07e", features = ["c-api"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,185 @@
+name: Build Voxora for Android, Windows and Linux
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  model-assets:
+    name: Verify and stage model assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify upstream model files
+        run: ./scripts/fetch_assets.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-input-model-assets
+          path: assets/
+          if-no-files-found: error
+          retention-days: 2
+
+  android:
+    name: Android ARM64 APK
+    needs: model-assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-input-model-assets
+          path: assets/
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Configure Android SDK directory
+        run: |
+          SDK_ROOT="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$SDK_ROOT" "$HOME/.local/bin"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+      - name: Install Android CLI
+        run: |
+          curl -4 -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/android -o "$HOME/.local/bin/android"
+          chmod +x "$HOME/.local/bin/android"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/android" --version
+      - name: Install Android SDK and NDK packages
+        run: |
+          "$HOME/.local/bin/android" --sdk="$ANDROID_HOME" sdk install platform-tools platforms/android-35 build-tools/35.0.0 ndk/27.0.12077973
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build ARM64 native engine
+        run: ./scripts/build-native-android.sh
+      - name: Build debug APK
+        run: gradle --no-daemon :androidApp:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voxora-build-android-arm64
+          path: androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  linux:
+    name: Linux x86_64 DEB
+    needs: model-assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-input-model-assets
+          path: assets/
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install Linux packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fakeroot libasound2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxtst-dev libxi-dev
+      - name: Build native engine
+        working-directory: native
+        run: cargo build --release
+      - name: Stage native library
+        run: |
+          mkdir -p assets/native/linux-x64
+          cp native/target/release/libvoxora_core.so assets/native/linux-x64/libvoxora_core.so
+          ./scripts/stage-desktop-resources.sh
+      - name: Build DEB package
+        run: gradle --no-daemon :composeApp:packageDeb
+      - name: Stage package
+        run: |
+          mkdir -p dist
+          find composeApp/build/compose/binaries/main/deb -maxdepth 1 -type f -name '*.deb' -exec cp {} dist/ \;
+          test -n "$(find dist -maxdepth 1 -name '*.deb' -print -quit)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voxora-build-linux-x64
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: Windows x64 MSI and EXE
+    needs: model-assets
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-input-model-assets
+          path: assets/
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install WiX Toolset for MSI packaging
+        shell: pwsh
+        run: choco install wixtoolset --no-progress -y
+      - name: Build native engine
+        working-directory: native
+        run: cargo build --release
+      - name: Stage native library
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force assets/native/windows-x64 | Out-Null
+          Copy-Item native/target/release/voxora_core.dll assets/native/windows-x64/voxora_core.dll -Force
+          bash scripts/stage-desktop-resources.sh
+      - name: Build MSI and EXE installers
+        run: gradle --no-daemon :composeApp:packageMsi :composeApp:packageExe
+      - name: Stage installers
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Get-ChildItem composeApp/build/compose/binaries/main -Recurse -Include *.msi,*.exe | Copy-Item -Destination dist -Force
+          if (-not (Get-ChildItem dist -File)) { throw 'No Windows installers were created.' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voxora-build-windows-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: voxora-build-*
+          path: release-files
+          merge-multiple: true
+      - name: Create release with installers
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-files/*
